@@ -72,7 +72,7 @@ async function api(path,method='GET',body){
  if(!r.ok)throw Error('Spotify '+r.status+': '+(j?.error?.message||t));
  return j;
 }
-async function all(path){let out=[],u=path;while(u&&out.length<200){const j=await api(u);out.push(...j.items);u=j.next&&j.next.replace('https://api.spotify.com/v1','')}return out}
+async function all(path){let out=[],u=path;while(u&&out.length<5000){const j=await api(u);out.push(...j.items);u=j.next&&j.next.replace('https://api.spotify.com/v1','')}return out}
 
 async function device(){
  const d=(await api('/me/player/devices')).devices;
