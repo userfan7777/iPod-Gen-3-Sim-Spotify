@@ -2,7 +2,6 @@
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mi iPod 3G</title>
-<meta name="claude:search" content="Un reproductor con aspecto de iPod de tercera generación, clásico o nano, con rueda táctil. Navegas menús y reproduces canciones de ejemplo sin audio.">
 <style>
 :root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#2f5d8a;--ink:#fff}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#16202b;--ink:#dce6f0}}
@@ -44,46 +43,92 @@ header{display:flex;justify-content:space-between;padding:3px 8px;border-bottom:
 <button class="w m" data-a="menu">MENU</button><button class="w p" data-a="prev" aria-label="Anterior">⏮</button><button class="w n" data-a="next" aria-label="Siguiente">⏭</button><button class="w pl" data-a="play" aria-label="Reproducir o pausar">⏯</button>
 <button id="ok" data-a="ok" aria-label="Seleccionar"></button></div>
 </main>
-<p id="note">Gira el dedo sobre la rueda para moverte y toca el centro para elegir. Las canciones son de ejemplo y todavía no suenan.</p>
+<p id="note">Abre Spotify primero y luego elige una canción aquí.</p>
 <script>
-const songs=[["Luz de azotea","Los Faroles",198],["Tren de madrugada","Marea Lenta",224],["Cantera rosa","Los Faroles",176],["Domingo sin prisa","Nube Norte",205],["Señal perdida","Marea Lenta",241],["Jacarandas","Nube Norte",189]].map(([t,a,d])=>({t,a,d}));
-let shuffle=false,auto=true,click=true,nano=false;
-try{nano=localStorage.getItem('nano')==='1'}catch(e){}
-let queue=songs,i=-1,pos=0,playing=false,vol=70,ac;
+const CID='59ee23f3315c4f4b8b4eab618b1c65de',REDIR='https://userfan7777.github.io/iPod-Gen-3-Sim-Spotify/';
+const SCOPE='user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative user-library-read';
 const $=s=>document.querySelector(s);
-const list=(q)=>q.map((s,k)=>[s.t,()=>start(q,k)]);
-const yn=v=>v?'Sí':'No';
-const menus={
- root:()=>['iPod',[['Música','music'],['Explorar','explore'],['Ahora suena','now'],['Ajustes','set']]],
- music:()=>['Música',[['Playlists','pls'],['Artistas','arts'],['Canciones','all']]],
- pls:()=>['Playlists',[['Para la noche',()=>push({t:'Para la noche',l:list(songs.slice(0,3))})],['Para estudiar',()=>push({t:'Para estudiar',l:list(songs.slice(3))})]]],
- arts:()=>['Artistas',[...new Set(songs.map(s=>s.a))].map(a=>[a,()=>push({t:a,l:list(songs.filter(s=>s.a===a))})])],
- all:()=>['Canciones',list(songs)],
- explore:()=>['Explorar',list([...songs].reverse())],
- set:()=>['Ajustes',[['Aleatorio',()=>shuffle=!shuffle,yn(shuffle)],['Autoplay',()=>auto=!auto,yn(auto)],['Sonido de rueda',()=>click=!click,yn(click)],['Cambiar modelo',model,nano?'Nano':'3G']]]
-};
+const ls={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+const say=t=>$('#note').textContent=t;
+let tok=JSON.parse(ls.get('tok')||'null'),nano=ls.get('nano')==='1',click=true,ac,state=null,pos=0,vt;
+
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
+async function login(){
+ const v=b64(crypto.getRandomValues(new Uint8Array(48)));ls.set('ver',v);
+ const c=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+ location.href='https://accounts.spotify.com/authorize?'+new URLSearchParams({client_id:CID,response_type:'code',redirect_uri:REDIR,scope:SCOPE,code_challenge_method:'S256',code_challenge:c});
+}
+async function token(p){
+ const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',body:new URLSearchParams({client_id:CID,...p})});
+ const j=await r.json();
+ if(!r.ok){if(j.error==='invalid_grant')logout();throw Error(j.error_description||'No se pudo iniciar sesión')}
+ tok={a:j.access_token,r:j.refresh_token||tok?.r,x:Date.now()+(j.expires_in-60)*1000};ls.set('tok',JSON.stringify(tok));
+}
+function logout(){tok=null;state=null;ls.del('tok');stack.length=1;stack[0].sel=0;draw()}
+async function api(path,method='GET',body){
+ if(Date.now()>tok.x)await token({grant_type:'refresh_token',refresh_token:tok.r});
+ const r=await fetch('https://api.spotify.com/v1'+path,{method,headers:{Authorization:'Bearer '+tok.a},body:body&&JSON.stringify(body)});
+ const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
+ if(!r.ok)throw Error('Spotify '+r.status+': '+(j?.error?.message||t));
+ return j;
+}
+async function all(path){let out=[],u=path;while(u&&out.length<200){const j=await api(u);out.push(...j.items);u=j.next&&j.next.replace('https://api.spotify.com/v1','')}return out}
+
+async function device(){
+ const d=(await api('/me/player/devices')).devices;
+ const x=d.find(e=>e.is_active)||d.find(e=>e.type==='Smartphone')||d[0];
+ if(!x)throw Error('No veo ningún dispositivo. Abre Spotify, pon una canción y regresa.');
+ return x.id;
+}
+const safe=f=>async(...a)=>{try{say('');await f(...a)}catch(e){say(e.message)}draw()};
+const later=()=>setTimeout(sync,700);
+const play=safe(async body=>{await api('/me/player/play?device_id='+await device(),'PUT',body);if(cur().id!=='now')push({id:'now'});later()});
+
 const stack=[{id:'root',sel:0}];
 const cur=()=>stack[stack.length-1];
-const data=()=>cur().id?menus[cur().id]():[cur().t,cur().l];
 const push=o=>stack.push({sel:0,...o});
-const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
-function start(q,k){queue=q;i=k;pos=0;playing=true;if(cur().id!=='now')push({id:'now'})}
-menus.now=()=>['Ahora suena',[]];
-function step(d){if(i<0)return;pos=0;i=shuffle&&queue.length>1?(i+1+Math.floor(Math.random()*(queue.length-1)))%queue.length:(i+d+queue.length)%queue.length}
+function open(title,loader){
+ const node={t:title,l:[['Cargando…']],sel:0};stack.push(node);draw();
+ loader().then(l=>node.l=l.length?l:[['Vacío']]).catch(e=>{node.l=[['No se pudo cargar']];say(e.message)}).then(draw);
+}
+const songs=(tracks,ctx)=>{const t=tracks.filter(s=>s&&s.uri);return t.map((s,k)=>[s.name,()=>play(ctx?{context_uri:ctx,offset:{uri:s.uri}}:{uris:t.slice(k,k+50).map(x=>x.uri)})])};
+const playlists=async()=>(await all('/me/playlists?limit=50')).filter(Boolean).map(p=>[p.name,()=>open(p.name,async()=>{
+ try{return songs((await all('/playlists/'+p.id+'/items?limit=50')).map(e=>e.item||e.track),p.uri)}
+ catch(e){return [['Reproducir playlist',()=>play({context_uri:p.uri})]]}
+})]);
+function search(){
+ const q=prompt('¿Qué quieres escuchar?');if(!q)return;
+ open(q,async()=>songs((await api('/search?type=track&limit=10&q='+encodeURIComponent(q))).tracks.items));
+}
+const menus={
+ root:()=>['iPod',tok?[['Playlists',()=>open('Playlists',playlists)],['Me gusta',()=>open('Me gusta',async()=>songs((await all('/me/tracks?limit=50')).map(e=>e.track)))],['Buscar',search],['Ahora suena','now'],['Ajustes','set']]:[['Conectar Spotify',login],['Ajustes','set']]],
+ set:()=>['Ajustes',[
+  ['Aleatorio',safe(async()=>{if(!tok)return;const v=!state?.shuffle_state;await api('/me/player/shuffle?state='+v,'PUT');if(state)state.shuffle_state=v}),state?.shuffle_state?'Sí':'No'],
+  ['Sonido de rueda',()=>click=!click,click?'Sí':'No'],
+  ['Cambiar modelo',model,nano?'Nano':'3G'],
+  ...(tok?[['Cerrar sesión',logout]]:[])]],
+ now:()=>['Ahora suena',[]]
+};
+const data=()=>cur().id?menus[cur().id]():[cur().t,cur().l];
+const fmt=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000%60)).padStart(2,'0');
 function draw(){
- const [title,items]=data(),v=$('#view');$('#ti').textContent=title;$('#st').textContent=playing?'▶':'❚❚';v.innerHTML='';
+ const [title,items]=data(),v=$('#view');$('#ti').textContent=title;$('#st').textContent=state?.is_playing?'▶':'❚❚';v.innerHTML='';
  if(cur().id==='now'){
-  const s=queue[i];
-  if(!s){v.innerHTML='<div class="np"><p>Nada sonando</p><p>Elige una canción en Música</p></div>';return}
+  const s=state?.item;
   v.innerHTML='<div class="np"><p></p><p></p><p></p><div class="bar"><i></i></div><div class="small"><span></span><span></span></div></div>';
   const p=v.querySelectorAll('p'),sp=v.querySelectorAll('.small span');
-  p[0].textContent=s.t;p[1].textContent=s.a;p[2].textContent=(i+1)+' de '+queue.length+' · Vol '+vol+'%';
-  v.querySelector('i').style.width=pos/s.d*100+'%';sp[0].textContent=fmt(pos);sp[1].textContent='-'+fmt(s.d-pos);return}
+  if(!s){p[0].textContent='Nada sonando';return}
+  p[0].textContent=s.name;p[1].textContent=(s.artists||[]).map(a=>a.name).join(', ');p[2].textContent='Vol '+(state.device.volume_percent??'–')+'%';
+  v.querySelector('i').style.width=pos/s.duration_ms*100+'%';sp[0].textContent=fmt(pos);sp[1].textContent='-'+fmt(Math.max(0,s.duration_ms-pos));return}
  items.forEach(([name,go,val],k)=>{
   const d=document.createElement('div');d.className='it'+(k===cur().sel?' on':'');
   const a=document.createElement('span'),b=document.createElement('span');a.textContent=name;b.textContent=val||'›';d.append(a,b);
   d.onclick=()=>{cur().sel=k;act('ok')};v.append(d)});
  v.querySelector('.on')?.scrollIntoView({block:'nearest'});
+}
+async function sync(){
+ if(!tok||document.hidden)return;
+ try{state=await api('/me/player');pos=state?.progress_ms||0;if(cur().id==='now'||cur().id==='root')draw()}catch(e){say(e.message)}
 }
 function tick(){
  if(!click)return;
@@ -91,21 +136,29 @@ function tick(){
  navigator.vibrate?.(5);
 }
 function scroll(d){
- if(cur().id==='now')vol=Math.max(0,Math.min(100,vol+d*4));
- else{const n=data()[1].length,s=Math.max(0,Math.min(n-1,cur().sel+d));if(s===cur().sel)return;cur().sel=s}
+ if(cur().id==='now'){
+  if(!state?.device)return;
+  if(state.device.supports_volume===false){say('Este dispositivo no deja cambiar el volumen; usa los botones del cel.');return}
+  state.device.volume_percent=Math.max(0,Math.min(100,(state.device.volume_percent||0)+d*4));
+  clearTimeout(vt);vt=setTimeout(safe(()=>api('/me/player/volume?volume_percent='+state.device.volume_percent,'PUT')),300);
+ }else{const n=data()[1].length,s=Math.max(0,Math.min(n-1,cur().sel+d));if(s===cur().sel)return;cur().sel=s}
  tick();draw();
 }
+const transport=safe(async a=>{
+ if(!tok)return;
+ if(a==='play'){if(state?.is_playing){await api('/me/player/pause','PUT');state.is_playing=false}else{await api('/me/player/play?device_id='+await device(),'PUT');if(state)state.is_playing=true}}
+ else await api('/me/player/'+(a==='next'?'next':'previous'),'POST');
+ later();
+});
 function act(a){
  tick();
- if(a==='menu'&&stack.length>1)stack.pop();
- if(a==='play'){if(i<0)start(songs,0);else playing=!playing}
- if(a==='next')step(1);
- if(a==='prev'){if(pos>3)pos=0;else step(-1)}
- if(a==='ok'&&cur().id!=='now'){const g=data()[1][cur().sel]?.[1];if(typeof g==='string')push({id:g});else g?.()}
+ if(a==='menu'){if(stack.length>1)stack.pop()}
+ else if(a==='ok'){if(cur().id!=='now'){const g=data()[1][cur().sel]?.[1];if(typeof g==='string'){push({id:g});sync()}else g?.()}}
+ else transport(a);
  draw();
 }
-function model(){nano=!nano;try{localStorage.setItem('nano',nano?'1':'0')}catch(e){}skin()}
 function skin(){$('#pod').classList.toggle('nano',nano);$('#sw').textContent=nano?'Cambiar a 3G':'Cambiar a nano'}
+function model(){nano=!nano;ls.set('nano',nano?'1':'0');skin()}
 $('#sw').onclick=()=>{model();draw()};
 document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>act(b.dataset.a));
 const w=$('#wheel');let last=null,acc=0;
@@ -113,7 +166,14 @@ const ang=e=>{const r=w.getBoundingClientRect();return Math.atan2(e.clientY-r.to
 w.onpointerdown=e=>{if(e.target===w){w.setPointerCapture(e.pointerId);last=ang(e);acc=0}};
 w.onpointermove=e=>{if(last===null)return;const a=ang(e);let d=a-last;if(d>180)d-=360;if(d<-180)d+=360;last=a;acc+=d;while(Math.abs(acc)>=24){const s=Math.sign(acc);acc-=s*24;scroll(s)}};
 w.onpointerup=w.onpointercancel=()=>last=null;
-addEventListener('keydown',e=>{if(e.key==='ArrowDown')scroll(1);if(e.key==='ArrowUp')scroll(-1);if(e.key==='Escape')act('menu')});
-setInterval(()=>{if(!playing||i<0)return;if(++pos>=queue[i].d){if(i===queue.length-1&&!auto&&!shuffle){playing=false;pos=0}else step(1)}if(cur().id==='now')draw()},1000);
+setInterval(()=>{if(state?.is_playing&&state.item){pos=Math.min(pos+1000,state.item.duration_ms);if(cur().id==='now')draw()}},1000);
+setInterval(sync,5000);
+document.addEventListener('visibilitychange',sync);
 skin();draw();
+(async()=>{
+ const q=new URLSearchParams(location.search),code=q.get('code');
+ if(q.get('error'))say('Spotify canceló el acceso.');
+ if(code){history.replaceState(null,'',location.pathname);try{await token({grant_type:'authorization_code',code,redirect_uri:REDIR,code_verifier:ls.get('ver')})}catch(e){say(e.message)}}
+ draw();sync();
+})();
 </script></body></html>
